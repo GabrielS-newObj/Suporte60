@@ -40,6 +40,22 @@
         ".read": "auth != null && (auth.uid === $usuarioId || root.child('admins').child(auth.uid).val() === true)",
         ".write": "auth != null && (auth.uid === $usuarioId || root.child('admins').child(auth.uid).val() === true)"
       }
+    },
+    "historico": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
+      "$usuarioId": {
+        "$msgId": {
+          ".write": "auth != null && !data.exists() && (auth.uid === $usuarioId || root.child('admins').child(auth.uid).val() === true)"
+        }
+      }
+    },
+    "historico_sessoes": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
+      "$usuarioId": {
+        "$sessao": {
+          ".write": "auth != null && !data.exists() && (auth.uid === $usuarioId || root.child('admins').child(auth.uid).val() === true)"
+        }
+      }
     }
   }
 }

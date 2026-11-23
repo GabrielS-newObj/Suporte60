@@ -81,6 +81,30 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+
+        btnAcaoTopo = findViewById(R.id.btnAcaoTopo);
+        btnAcaoTopo.setOnClickListener(v -> abrirModalTutorial());
+        etMensagem = findViewById(R.id.etMensagem);
+        btnEnviarTexto = findViewById(R.id.btnEnviarTexto);
+        layoutEscrita = findViewById(R.id.layoutEscrita);
+        layoutGravando = findViewById(R.id.layoutGravando);
+        btnMicrofone = findViewById(R.id.btnMicrofone);
+        btnLixeiraAudio = findViewById(R.id.btnLixeiraAudio);
+        btnEnviarAudio = findViewById(R.id.btnEnviarAudio);
+        tvTempoGravacao = findViewById(R.id.tvTempoGravacao);
+        btnEnviarTexto.setOnClickListener(v -> enviarTexto());
+
+        btnMicrofone.setOnClickListener(v -> pedirPermissaoEGravar());
+        btnLixeiraAudio.setOnClickListener(v -> cancelarGravacao());
+        btnEnviarAudio.setOnClickListener(v -> enviarAudio());
+
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.rootMain), (v, insets) -> {
+            int navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom;
+            v.setPadding(0, 0, 0, navBottom);
+            return insets;
+        });
+        aplicarInsetSuperior(findViewById(R.id.topBarCliente));
+
         AVISO_ATENDIMENTO_IA = getString(R.string. aviso_atendimento_ia);
         AVISO_SESSAO_ENCERRADA = getString(R.string.sessao_encerrada_ia);
 
@@ -109,19 +133,10 @@ public class MainActivity extends AppCompatActivity {
 
     private void inicializarComponentes() {
         recyclerViewMensagens = findViewById(R.id.recyclerViewMensagens);
-        etMensagem = findViewById(R.id.etMensagem);
-        btnEnviarTexto = findViewById(R.id.btnEnviarTexto);
-        layoutEscrita = findViewById(R.id.layoutEscrita);
-        layoutGravando = findViewById(R.id.layoutGravando);
-        btnMicrofone = findViewById(R.id.btnMicrofone);
-        btnLixeiraAudio = findViewById(R.id.btnLixeiraAudio);
-        btnEnviarAudio = findViewById(R.id.btnEnviarAudio);
-        tvTempoGravacao = findViewById(R.id.tvTempoGravacao);
-        btnAcaoTopo = findViewById(R.id.btnAcaoTopo);
+
         tvStatusConexao = findViewById(R.id.tvStatusConexao);
 
-        aplicarInsetSuperior(findViewById(R.id.topBarCliente));
-        aplicarInsetInferior(findViewById(R.id.barraInferiorCliente));
+
 
         monitorarConexao();
 
@@ -129,13 +144,8 @@ public class MainActivity extends AppCompatActivity {
         recyclerViewMensagens.setLayoutManager(new LinearLayoutManager(this));
         recyclerViewMensagens.setAdapter(mensagensAdapter);
 
-        btnAcaoTopo.setOnClickListener(v -> abrirModalTutorial());
 
-        btnEnviarTexto.setOnClickListener(v -> enviarTexto());
 
-        btnMicrofone.setOnClickListener(v -> pedirPermissaoEGravar());
-        btnLixeiraAudio.setOnClickListener(v -> cancelarGravacao());
-        btnEnviarAudio.setOnClickListener(v -> enviarAudio());
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -282,13 +292,18 @@ public class MainActivity extends AppCompatActivity {
         String texto = etMensagem.getText().toString().trim();
         if (texto.isEmpty()) return;
 
+        if (uid == null) {
+            Toast.makeText(this, "Conectando... tente de novo em instantes.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
         Mensagem msg = new Mensagem(texto, false);
 
         DatabaseReference refMsg = FirebaseDatabase.getInstance().getReference("conversas")
                 .child(uid).push();
         final String idMsg = refMsg.getKey();
         mensagensAdapter.marcarPendente(idMsg);
-        refMsg.setValue(msg)
+        msg.gravarComHistorico(uid, idMsg)
                 .addOnSuccessListener(ignorado -> {
                     mensagensAdapter.marcarEnviada(idMsg);
                     new AssistantIA().processar(uid, texto);
@@ -405,6 +420,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void enviarAudio() {
+        if (uid == null) {
+            Toast.makeText(this, "Conectando... tente de novo em instantes.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
         String duracao = tvTempoGravacao.getText().toString();
         pararGravacao();
         layoutGravando.setVisibility(View.GONE);
@@ -435,7 +455,7 @@ public class MainActivity extends AppCompatActivity {
                         .child(uid).push();
                 final String idMsg = refMsg.getKey();
                 mensagensAdapter.marcarPendente(idMsg);
-                refMsg.setValue(mensagem)
+                mensagem.gravarComHistorico(uid, idMsg)
                         .addOnSuccessListener(ignorado -> {
                             mensagensAdapter.marcarEnviada(idMsg);
                             atualizarChamado("🎤 Áudio (" + duracao + ")");
@@ -516,18 +536,6 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void aplicarInsetInferior(View view) {
-        if (view == null) return;
-        final int esquerdo = view.getPaddingLeft();
-        final int topo = view.getPaddingTop();
-        final int direito = view.getPaddingRight();
-        final int base = view.getPaddingBottom();
-        ViewCompat.setOnApplyWindowInsetsListener(view, (v, insets) -> {
-            int navBarBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom;
-            v.setPadding(esquerdo, topo, direito, base + navBarBottom);
-            return insets;
-        });
-    }
 
     private void abrirModalTutorial() {
         Dialog dialog = new Dialog(this);

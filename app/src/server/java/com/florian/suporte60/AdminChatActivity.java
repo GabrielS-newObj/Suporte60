@@ -471,11 +471,49 @@ public class AdminChatActivity extends AppCompatActivity {
         btnAdminJaAtendido.setEnabled(false);
         btnAdminJaAtendido.setText("Encerrando...");
 
+        // Lê o controle_ia ANTES de apagá-lo, para arquivar o resumo da sessão.
+        // Se a leitura falhar, o atendimento é encerrado mesmo assim (sem o resumo).
+        FirebaseDatabase.getInstance().getReference("controle_ia").child(usuarioId)
+                .addListenerForSingleValueEvent(new ValueEventListener() {
+                    @Override
+                    public void onDataChange(@NonNull DataSnapshot controle) {
+                        concluirEncerramento(controle);
+                    }
+
+                    @Override
+                    public void onCancelled(@NonNull DatabaseError erro) {
+                        concluirEncerramento(null);
+                    }
+                });
+    }
+
+    private void concluirEncerramento(@androidx.annotation.Nullable DataSnapshot controle) {
         java.util.Map<String, Object> remocoes = new java.util.HashMap<>();
         remocoes.put("chamados/" + usuarioId, null);
         remocoes.put("controle_ia/" + usuarioId, null);
         String chaveAviso = FirebaseDatabase.getInstance().getReference("conversas")
                 .child(usuarioId).push().getKey();
+
+        // Resumo permanente da sessão: historico_sessoes/{uid}/{sessao}
+        java.util.Map<String, Object> resumo = new java.util.HashMap<>();
+        String sessao = null;
+        if (controle != null && controle.exists()) {
+            sessao = controle.child("sessao").getValue(String.class);
+            resumo.put("sessao", sessao);
+            resumo.put("escalado", Boolean.TRUE.equals(controle.child("escalado").getValue(Boolean.class)));
+            resumo.put("pedidoAtendente",
+                    Boolean.TRUE.equals(controle.child("pedidoAtendente").getValue(Boolean.class)));
+            Long contagem = controle.child("countIA").getValue(Long.class);
+            resumo.put("countIA", contagem == null ? 0L : contagem);
+            Long falhas = controle.child("falhasSeguidas").getValue(Long.class);
+            if (falhas != null) resumo.put("falhasSeguidas", falhas);
+            Long ultima = controle.child("ultimaInteracao").getValue(Long.class);
+            if (ultima != null) resumo.put("ultimaInteracao", ultima);
+        }
+        resumo.put("motivoEncerramento", "atendente");
+        resumo.put("encerradoEm", com.google.firebase.database.ServerValue.TIMESTAMP);
+        String chaveResumo = (sessao != null && !sessao.isEmpty()) ? sessao : chaveAviso;
+        remocoes.put("historico_sessoes/" + usuarioId + "/" + chaveResumo, resumo);
         java.util.Map<String, Object> aviso = new java.util.HashMap<>();
         aviso.put("texto", getString(R.string.aviso_atendimento_ia));
         aviso.put("enviadaPeloAtendente", true);
@@ -589,7 +627,7 @@ public class AdminChatActivity extends AppCompatActivity {
                 .child(usuarioId).push();
         final String idMsg = refMsg.getKey();
         mensagensAdapter.marcarPendente(idMsg);
-        refMsg.setValue(msg)
+        msg.gravarComHistorico(usuarioId, idMsg)
                 .addOnSuccessListener(ignorado -> mensagensAdapter.marcarEnviada(idMsg))
                 .addOnFailureListener(e -> { tvStatusConexao.setText(R.string.erro_envio_mensagem); tvStatusConexao.setVisibility(View.VISIBLE); });
 
@@ -684,7 +722,7 @@ public class AdminChatActivity extends AppCompatActivity {
                         .child(usuarioId).push();
                 final String idMsg = refMsg.getKey();
                 mensagensAdapter.marcarPendente(idMsg);
-                refMsg.setValue(mensagem)
+                mensagem.gravarComHistorico(usuarioId, idMsg)
                         .addOnSuccessListener(ignorado -> {
                             mensagensAdapter.marcarEnviada(idMsg);
                             atualizarUltimaMensagemDoChamado("“Você: ”🎤 Áudio (" + duracao + ")");

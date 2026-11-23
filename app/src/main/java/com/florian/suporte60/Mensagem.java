@@ -1,6 +1,10 @@
 package com.florian.suporte60;
 
 import com.google.firebase.database.Exclude;
+import com.google.firebase.database.ServerValue;
+
+import java.util.HashMap;
+import java.util.Map;
 
 public class Mensagem {
     private String texto;
@@ -33,6 +37,37 @@ public class Mensagem {
         this.remetente = remetente;
         this.timestamp = timestamp;
         this.enviadaPeloAtendente = "ia".equals(remetente) || "atendente".equals(remetente);
+    }
+
+
+    @Exclude
+    public Map<String, Object> paraGravacao() {
+        Map<String, Object> dados = new HashMap<>();
+        dados.put("texto", texto);
+        dados.put("enviadaPeloAtendente", enviadaPeloAtendente);
+        dados.put("urlAudio", urlAudio);
+        dados.put("duracaoAudio", duracaoAudio);
+        if (remetente != null) dados.put("remetente", remetente);
+        dados.put("timestamp", ServerValue.TIMESTAMP);   // horário do servidor
+        return dados;
+    }
+
+    /**
+     * Grava a mensagem em dois lugares numa única operação atômica:
+     *  - conversas/{uid}/{idMsg}: o que a tela mostra (é limpo no fim da sessão);
+     *  - historico/{uid}/{idMsg}: arquivo permanente, que ninguém apaga.
+     * Os dois caminhos recebem o mesmo mapa, então o horário do servidor é igual.
+     * Exige a regra "historico" publicada em database.rules.json; sem ela a
+     * operação inteira é recusada e a mensagem não é enviada.
+     */
+    @Exclude
+    public com.google.android.gms.tasks.Task<Void> gravarComHistorico(String uid, String idMsg) {
+        Map<String, Object> dados = paraGravacao();
+        Map<String, Object> caminhos = new HashMap<>();
+        caminhos.put("conversas/" + uid + "/" + idMsg, dados);
+        caminhos.put("historico/" + uid + "/" + idMsg, dados);
+        return com.google.firebase.database.FirebaseDatabase.getInstance()
+                .getReference().updateChildren(caminhos);
     }
 
     @Exclude

@@ -9,6 +9,7 @@ import com.google.firebase.database.DatabaseError;
 import com.google.firebase.database.DatabaseReference;
 import com.google.firebase.database.FirebaseDatabase;
 import com.google.firebase.database.MutableData;
+import com.google.firebase.database.ServerValue;
 import com.google.firebase.database.Transaction;
 import com.google.firebase.database.ValueEventListener;
 import java.io.IOException;
@@ -139,11 +140,13 @@ public class AssistantIA {
 
     public void encerrarSessaoPorInatividade(String uid, String textoEncerramento) {
         final AtomicBoolean encerrar = new AtomicBoolean(false);
+        final AtomicReference<Map<String, Object>> resumoSessao = new AtomicReference<>(null);
         controleRef(uid).runTransaction(new Transaction.Handler() {
             @NonNull
             @Override
             public Transaction.Result doTransaction(@NonNull MutableData dados) {
                 encerrar.set(false);
+                resumoSessao.set(null);
                 String sessao = dados.child("sessao").getValue(String.class);
                 boolean escalado = Boolean.TRUE.equals(dados.child("escalado").getValue(Boolean.class));
                 Long ultima = dados.child("ultimaInteracao").getValue(Long.class);
@@ -155,6 +158,8 @@ public class AssistantIA {
                 if (escalado || semSessao || aindaNoPrazo) {
                     return Transaction.success(dados);
                 }
+                // Guarda o resumo ANTES de apagar o controle_ia (escalado, countIA etc.)
+                resumoSessao.set(resumoDaSessao(dados, "inatividade"));
                 dados.setValue(null);
                 encerrar.set(true);
                 return Transaction.success(dados);
@@ -168,15 +173,41 @@ public class AssistantIA {
                     return;
                 }
                 if (encerrar.get()) {
-                    concluirEncerramentoPorInatividade(uid, textoEncerramento);
+                    concluirEncerramentoPorInatividade(uid, textoEncerramento, resumoSessao.get());
                 }
             }
         });
     }
 
-    private void concluirEncerramentoPorInatividade(String uid, String textoEncerramento) {
+    /**
+     * Resumo permanente da sessão, gravado em historico_sessoes/{uid}/{sessao}
+     * antes de o controle_ia ser apagado. É daqui que saem, por exemplo, a proporção
+     * de atendimentos resolvidos pela IA sem transferência (escalado == false).
+     */
+    private Map<String, Object> resumoDaSessao(MutableData dados, String motivo) {
+        Map<String, Object> resumo = new HashMap<>();
+        resumo.put("sessao", dados.child("sessao").getValue(String.class));
+        resumo.put("escalado", Boolean.TRUE.equals(dados.child("escalado").getValue(Boolean.class)));
+        resumo.put("pedidoAtendente",
+                Boolean.TRUE.equals(dados.child("pedidoAtendente").getValue(Boolean.class)));
+        Long contagem = dados.child("countIA").getValue(Long.class);
+        resumo.put("countIA", contagem == null ? 0L : contagem);
+        Long falhas = dados.child("falhasSeguidas").getValue(Long.class);
+        if (falhas != null) resumo.put("falhasSeguidas", falhas);
+        Long ultima = dados.child("ultimaInteracao").getValue(Long.class);
+        if (ultima != null) resumo.put("ultimaInteracao", ultima);
+        resumo.put("motivoEncerramento", motivo);
+        resumo.put("encerradoEm", ServerValue.TIMESTAMP);
+        return resumo;
+    }
+
+    private void concluirEncerramentoPorInatividade(String uid, String textoEncerramento,
+                                                    @Nullable Map<String, Object> resumo) {
         Map<String, Object> atualizacoes = new HashMap<>();
         atualizacoes.put("chamados/" + uid, null);
+        if (resumo != null && resumo.get("sessao") != null) {
+            atualizacoes.put("historico_sessoes/" + uid + "/" + resumo.get("sessao"), resumo);
+        }
 
         String chave = databaseRef.child("conversas").child(uid).push().getKey();
         if (chave != null) {
@@ -672,7 +703,7 @@ public class AssistantIA {
     private void salvarRespostaNoFirebase(String uid, String texto) {
         DatabaseReference conversaRef = databaseRef.child("conversas").child(uid).push();
         Mensagem mensagem = new Mensagem(texto, "ia", System.currentTimeMillis());
-        conversaRef.setValue(mensagem);
+        mensagem.gravarComHistorico(uid, conversaRef.getKey());
     }
 
     private interface ChamadaLiberada {
