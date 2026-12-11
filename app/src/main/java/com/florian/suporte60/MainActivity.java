@@ -50,6 +50,8 @@ public class MainActivity extends AppCompatActivity {
 
     private String AVISO_SESSAO_ENCERRADA;
 
+    private String AVISO_AGRADECIMENTO;
+
     private static final long TRINTA_MINUTOS_MS = AssistantIA.LIMITE_ESPERA_CLIENTE_MS;
 
     private FirebaseAuth mAuth;
@@ -107,6 +109,7 @@ public class MainActivity extends AppCompatActivity {
 
         AVISO_ATENDIMENTO_IA = getString(R.string. aviso_atendimento_ia);
         AVISO_SESSAO_ENCERRADA = getString(R.string.sessao_encerrada_ia);
+        AVISO_AGRADECIMENTO = getString(R.string.agradecimento_fim_conversa);
 
         mAuth = FirebaseAuth.getInstance();
         if (mAuth.getCurrentUser() != null) {
@@ -190,7 +193,7 @@ public class MainActivity extends AppCompatActivity {
 
         long espera = Math.max(0L, ultima + TRINTA_MINUTOS_MS - System.currentTimeMillis());
         handlerLimiteEspera.postDelayed(
-                () -> new AssistantIA().encerrarSessaoPorInatividade(uid, AVISO_SESSAO_ENCERRADA),
+                () -> new AssistantIA().encerrarSessaoPorInatividade(uid, AVISO_SESSAO_ENCERRADA, AVISO_AGRADECIMENTO),
                 espera);
     }
 
@@ -266,7 +269,9 @@ public class MainActivity extends AppCompatActivity {
             m.setId(msgSnap.getKey());
             listaMensagens.add(m);
             if (AVISO_ATENDIMENTO_IA.equals(m.getTexto())) jaTemAviso = true;
-            if ("ia".equals(m.getRemetente()) && AVISO_SESSAO_ENCERRADA.equals(m.getTexto())) {
+            if ("ia".equals(m.getRemetente())
+                    && (AVISO_SESSAO_ENCERRADA.equals(m.getTexto())
+                    || AVISO_AGRADECIMENTO.equals(m.getTexto()))) {
                 chaveEncerramento = msgSnap.getKey();
                 timestampEncerramento = m.getTimestamp();
             }
@@ -307,7 +312,6 @@ public class MainActivity extends AppCompatActivity {
                 .addOnSuccessListener(ignorado -> {
                     mensagensAdapter.marcarEnviada(idMsg);
                     new AssistantIA().processar(uid, texto);
-                    atualizarChamado(texto);
                 })
                 .addOnFailureListener(e -> {
                     tvStatusConexao.setText(R.string.erro_envio_mensagem);
@@ -315,53 +319,6 @@ public class MainActivity extends AppCompatActivity {
                 });
 
         etMensagem.setText("");
-    }
-
-    private void atualizarChamado(String ultimaMensagem) {
-        if (uid == null) return;
-
-        FirebaseDatabase.getInstance().getReference("usuarios_dados")
-                .child(uid).child("telefone")
-                .addListenerForSingleValueEvent(new ValueEventListener() {
-                    @Override
-                    public void onDataChange(@NonNull DataSnapshot snapshot) {
-                        String telefone = snapshot.exists() ? snapshot.getValue(String.class) : null;
-                        salvarChamado(ultimaMensagem, telefone);
-                    }
-
-                    @Override
-                    public void onCancelled(@NonNull DatabaseError error) {
-                        salvarChamado(ultimaMensagem, null);
-                    }
-                });
-    }
-
-    private void salvarChamado(String ultimaMensagem, String telefone) {
-        DatabaseReference refChamado = FirebaseDatabase.getInstance().getReference("chamados").child(uid);
-
-        Map<String, Object> dados = new HashMap<>();
-        dados.put("id", uid);
-        dados.put("usuarioId", uid);
-        dados.put("nomeUsuario", "Cliente " + uid.substring(0, Math.min(6, uid.length())));
-        dados.put("ultimaMensagem", ultimaMensagem);
-        dados.put("status", "aguardando");
-        dados.put("telefone", (telefone == null || telefone.trim().isEmpty()) ? "Não informado" : telefone);
-        dados.put("lida", false);
-
-        refChamado.updateChildren(dados);
-
-        refChamado.child("mensagensNaoLidas").runTransaction(new Transaction.Handler() {
-            @NonNull
-            @Override
-            public Transaction.Result doTransaction(@NonNull MutableData mutableData) {
-                Integer atual = mutableData.getValue(Integer.class);
-                mutableData.setValue((atual == null ? 0 : atual) + 1);
-                return Transaction.success(mutableData);
-            }
-
-            @Override
-            public void onComplete(DatabaseError error, boolean committed, DataSnapshot snapshot) {}
-        });
     }
 
     private void pedirPermissaoEGravar() {
@@ -458,8 +415,7 @@ public class MainActivity extends AppCompatActivity {
                 mensagem.gravarComHistorico(uid, idMsg)
                         .addOnSuccessListener(ignorado -> {
                             mensagensAdapter.marcarEnviada(idMsg);
-                            atualizarChamado("🎤 Áudio (" + duracao + ")");
-                            new AssistantIA().processarAudio(uid, urlSegura);
+                            new AssistantIA().processarAudio(uid, urlSegura, "🎤 Áudio (" + duracao + ")");
                         })
                         .addOnFailureListener(e -> {
                             tvStatusConexao.setText(R.string.erro_envio_mensagem);

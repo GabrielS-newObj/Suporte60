@@ -138,7 +138,7 @@ public class AssistantIA {
 
     public static final long ATRASO_LIMPEZA_HISTORICO_MS = 10 * 1000L;
 
-    public void encerrarSessaoPorInatividade(String uid, String textoEncerramento) {
+    public void encerrarSessaoPorInatividade(String uid, String textoEncerramento, String textoAgradecimento) {
         final AtomicBoolean encerrar = new AtomicBoolean(false);
         final AtomicReference<Map<String, Object>> resumoSessao = new AtomicReference<>(null);
         controleRef(uid).runTransaction(new Transaction.Handler() {
@@ -173,7 +173,7 @@ public class AssistantIA {
                     return;
                 }
                 if (encerrar.get()) {
-                    concluirEncerramentoPorInatividade(uid, textoEncerramento, resumoSessao.get());
+                    concluirEncerramentoPorInatividade(uid, textoEncerramento, textoAgradecimento, resumoSessao.get());
                 }
             }
         });
@@ -201,8 +201,7 @@ public class AssistantIA {
         return resumo;
     }
 
-    private void concluirEncerramentoPorInatividade(String uid, String textoEncerramento,
-                                                    @Nullable Map<String, Object> resumo) {
+    private void concluirEncerramentoPorInatividade(String uid, String textoEncerramento, String textoAgradecimento, @Nullable Map<String, Object> resumo) {
         Map<String, Object> atualizacoes = new HashMap<>();
         atualizacoes.put("chamados/" + uid, null);
         if (resumo != null && resumo.get("sessao") != null) {
@@ -218,6 +217,18 @@ public class AssistantIA {
             aviso.put("timestamp", System.currentTimeMillis());
             atualizacoes.put("conversas/" + uid + "/" + chave, aviso);
         }
+
+        String chaveAgradecimento = databaseRef.child("conversas").child(uid).push().getKey();
+        if (chaveAgradecimento != null && textoAgradecimento != null) {
+            Map<String, Object> agradecimento = new HashMap<>();
+            agradecimento.put("texto", textoAgradecimento);
+            agradecimento.put("enviadaPeloAtendente", true);
+            agradecimento.put("remetente", "ia");
+            agradecimento.put("timestamp", System.currentTimeMillis());
+            atualizacoes.put("conversas/" + uid + "/" + chaveAgradecimento, agradecimento);
+        }
+
+
         databaseRef.updateChildren(atualizacoes)
                 .addOnFailureListener(e -> Log.e(TAG,
                         "Falha ao concluir o encerramento por inatividade de " + uid, e));
@@ -228,7 +239,7 @@ public class AssistantIA {
     }
 
     public void processar(String uid, String mensagemUsuario) {
-        prepararChamada(uid, (chaveApi, sessao, pedidoPendente) ->
+        prepararChamada(uid, mensagemUsuario, (chaveApi, sessao, pedidoPendente) ->
                 tentarTexto(chaveApi, uid, sessao, mensagemUsuario, pedidoPendente, 0));
     }
 
@@ -238,7 +249,7 @@ public class AssistantIA {
             chamarGemini(chaveApi, montarPartsTexto(mensagemUsuario, pedidoPendente), new GeminiCallback() {
                 @Override
                 public void onSuccess(String respostaIA) {
-                    finalizarComSucesso(uid, sessao, respostaIA);
+                    finalizarComSucesso(uid, sessao, respostaIA, mensagemUsuario);
                 }
 
                 @Override
@@ -254,14 +265,15 @@ public class AssistantIA {
         }
     }
 
-    public void processarAudio(String uid, String urlAudio) {
+    public void processarAudio(String uid, String urlAudio, String resumoCliente) {
         if (urlAudio == null || urlAudio.trim().isEmpty()) return;
 
-        prepararChamada(uid, (chaveApi, sessao, pedidoPendente) ->
+        prepararChamada(uid, resumoCliente, (chaveApi, sessao, pedidoPendente) ->
                 baixarAudioComoBase64(urlAudio, new AudioDownloadCallback() {
                     @Override
                     public void onSuccess(String base64Audio, String mimeType) {
-                        tentarAudio(chaveApi, uid, sessao, base64Audio, mimeType, pedidoPendente, 0);
+                        tentarAudio(chaveApi, uid, sessao, base64Audio, mimeType,
+                                pedidoPendente, resumoCliente, 0);
                     }
 
                     @Override
@@ -274,19 +286,20 @@ public class AssistantIA {
     }
 
     private void tentarAudio(String chaveApi, String uid, String sessao, String base64Audio,
-                             String mimeType, boolean pedidoPendente, int rodada) {
+                             String mimeType, boolean pedidoPendente, String resumoCliente, int rodada) {
         try {
             chamarGemini(chaveApi, montarPartsAudio(base64Audio, mimeType, pedidoPendente), new GeminiCallback() {
                 @Override
                 public void onSuccess(String respostaIA) {
-                    finalizarComSucesso(uid, sessao, respostaIA);
+                    finalizarComSucesso(uid, sessao, respostaIA, resumoCliente);
                 }
 
                 @Override
                 public void onFailure(Exception e) {
                     Log.e(TAG, "Erro na chamada à Gemini API (áudio, rodada " + (rodada + 1) + "): " + e.getMessage());
                     aoFalharRodada(uid, sessao, rodada, () ->
-                            tentarAudio(chaveApi, uid, sessao, base64Audio, mimeType, pedidoPendente, rodada + 1));
+                            tentarAudio(chaveApi, uid, sessao, base64Audio, mimeType,
+                                    pedidoPendente, resumoCliente, rodada + 1));
                 }
             });
         } catch (JSONException e) {
@@ -359,15 +372,14 @@ public class AssistantIA {
         });
     }
 
-    private void prepararChamada(String uid, ChamadaLiberada acao) {
+    private void prepararChamada(String uid, String resumoCliente, ChamadaLiberada acao) {
         final String chaveApi = BuildConfig.GEMINI_API_KEY;
-
         obterHoraOficialBrasilia(dentroDoHorario ->
-                prepararChamadaTransacao(uid, acao, chaveApi, dentroDoHorario));
+                prepararChamadaTransacao(uid, resumoCliente, acao, chaveApi, dentroDoHorario));
     }
 
-    private void prepararChamadaTransacao(String uid, ChamadaLiberada acao, String chaveApi,
-                                          boolean dentroDoHorario) {
+    private void prepararChamadaTransacao(String uid, String resumoCliente, ChamadaLiberada acao,
+                                          String chaveApi, boolean dentroDoHorario) {
         final AtomicReference<Decision> decisao = new AtomicReference<>(Decision.SILENCE);
         final AtomicReference<String> sessaoRef = new AtomicReference<>(null);
         final AtomicReference<Boolean> pedidoPendenteRef = new AtomicReference<>(false);
@@ -423,7 +435,7 @@ public class AssistantIA {
 
                 switch (decisao.get()) {
                     case SILENCE:
-                        Log.i(TAG, "IA em silêncio: controle_ia/" + uid + " está com escalado=true.");
+                        atualizarChamado(uid, resumoCliente);
                         return;
 
                     case OUT_OF_HOURS:
@@ -433,6 +445,7 @@ public class AssistantIA {
                     case ESCALATE:
                         salvarRespostaNoFirebase(uid, "Vou chamar um atendente para continuar com você. Aguarde um instante.");
                         databaseRef.child("atendimentos_pendentes").child(uid).setValue(true);
+                        atualizarChamado(uid, resumoCliente);
                         return;
 
                     case REPLY:
@@ -454,7 +467,7 @@ public class AssistantIA {
         });
     }
 
-    private void finalizarComSucesso(String uid, String sessao, String respostaIA) {
+    private void finalizarComSucesso(String uid, String sessao, String respostaIA, String resumoCliente) {
         final boolean pediuAtendente = respostaIA != null
                 && PADRAO_MARCA_ATENDENTE.matcher(respostaIA).find();
         String limpa = respostaIA == null ? ""
@@ -509,11 +522,57 @@ public class AssistantIA {
                     case ESCALATE:
                         salvarRespostaNoFirebase(uid, RESPOSTA_ENCAMINHANDO_ATENDENTE);
                         databaseRef.child("atendimentos_pendentes").child(uid).setValue(true);
+                        atualizarChamado(uid, resumoCliente);
                         return;
                     default:
                         Log.i(TAG, "Resposta da IA descartada: o atendimento foi encerrado enquanto ela era gerada.");
                 }
             }
+        });
+    }
+
+
+    private void atualizarChamado(String uid, String ultimaMensagem) {
+        databaseRef.child("usuarios_dados").child(uid).child("telefone")
+                .addListenerForSingleValueEvent(new ValueEventListener() {
+                    @Override
+                    public void onDataChange(@NonNull DataSnapshot snapshot) {
+                        String telefone = snapshot.exists() ? snapshot.getValue(String.class) : null;
+                        salvarChamado(uid, ultimaMensagem, telefone);
+                    }
+
+                    @Override
+                    public void onCancelled(@NonNull DatabaseError error) {
+                        salvarChamado(uid, ultimaMensagem, null);
+                    }
+                });
+    }
+
+    private void salvarChamado(String uid, String ultimaMensagem, String telefone) {
+        DatabaseReference refChamado = databaseRef.child("chamados").child(uid);
+
+        Map<String, Object> dados = new HashMap<>();
+        dados.put("id", uid);
+        dados.put("usuarioId", uid);
+        dados.put("nomeUsuario", "Cliente " + uid.substring(0, Math.min(6, uid.length())));
+        dados.put("ultimaMensagem", ultimaMensagem == null ? "" : ultimaMensagem);
+        dados.put("status", "aguardando");
+        dados.put("telefone", (telefone == null || telefone.trim().isEmpty()) ? "Não informado" : telefone);
+        dados.put("lida", false);
+        refChamado.updateChildren(dados);
+
+        refChamado.child("mensagensNaoLidas").runTransaction(new Transaction.Handler() {
+            @NonNull
+            @Override
+            public Transaction.Result doTransaction(@NonNull MutableData mutableData) {
+                Integer atual = mutableData.getValue(Integer.class);
+                mutableData.setValue((atual == null ? 0 : atual) + 1);
+                return Transaction.success(mutableData);
+            }
+
+            @Override
+            public void onComplete(@Nullable DatabaseError error, boolean committed,
+                                   @Nullable DataSnapshot snapshot) {}
         });
     }
 

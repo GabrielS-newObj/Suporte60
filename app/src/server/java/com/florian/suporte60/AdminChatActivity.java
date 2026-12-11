@@ -521,6 +521,17 @@ public class AdminChatActivity extends AppCompatActivity {
         aviso.put("timestamp", System.currentTimeMillis());
         remocoes.put("conversas/" + usuarioId + "/" + chaveAviso, aviso);
 
+        String chaveAgradecimento = FirebaseDatabase.getInstance().getReference("conversas")
+                .child(usuarioId).push().getKey();
+        if (chaveAgradecimento != null) {
+            java.util.Map<String, Object> agradecimento = new java.util.HashMap<>();
+            agradecimento.put("texto", getString(R.string.agradecimento_fim_conversa));
+            agradecimento.put("enviadaPeloAtendente", true);
+            agradecimento.put("remetente", "atendente");
+            agradecimento.put("timestamp", System.currentTimeMillis());
+            remocoes.put("conversas/" + usuarioId + "/" + chaveAgradecimento, agradecimento);
+        }
+
         FirebaseDatabase.getInstance().getReference("atendimentos_pendentes")
                 .child(usuarioId).removeValue()
                 .addOnFailureListener(e -> android.util.Log.w("AdminChatActivity",
